@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>BioScan AR</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+:root {
+  --cyan:#00e5ff; --red:#ff1744; --orange:#ff6d00;
+  --yellow:#ffd600; --green:#00e676; --chroma:#00b140;
+}
+html,body { width:100%; height:100%; overflow:hidden; background:var(--chroma); font-family:'Courier New',monospace; user-select:none; }
+
+#greenscreen { position:fixed; inset:0; background:var(--chroma); z-index:0; }
+#ar-layer    { position:fixed; inset:0; z-index:10; pointer-events:none; overflow:hidden; }
+
+/* grid */
+#grid {
+  position:absolute; inset:0;
+  background-image:linear-gradient(rgba(0,229,255,0.04) 1px,transparent 1px),linear-gradient(90deg,rgba(0,229,255,0.04) 1px,transparent 1px);
+  background-size:44px 44px; opacity:0; transition:opacity 0.4s;
+}
+#grid.on { opacity:1; }
+
+/* scan line */
+#scanline {
+  position:absolute; left:0; right:0; top:-3px; height:3px;
+  background:linear-gradient(90deg,transparent 0%,rgba(0,229,255,0.25) 10%,rgba(0,229,255,1) 50%,rgba(0,229,255,0.25) 90%,transparent 100%);
+  box-shadow:0 0 22px rgba(0,229,255,0.85),0 0 50px rgba(0,229,255,0.3);
+  opacity:0; pointer-events:none;
+}
+#scanline.run { opacity:1; animation:sweep 3s linear forwards; }
+@keyframes sweep { 0%{top:0%} 100%{top:100%} }
+
+/* detecting label */
+#detecting-wrap {
+  position:absolute; left:0; right:0; top:-28px;
+  display:flex; align-items:center; justify-content:center; gap:10px;
+  pointer-events:none; opacity:0;
+}
+#detecting-wrap.run { opacity:1; animation:sweep-lbl 3s linear forwards; }
+@keyframes sweep-lbl { 0%{top:0%} 100%{top:calc(100% - 28px)} }
+#detecting-text {
+  font-size:11px; letter-spacing:4px; font-weight:700; color:var(--cyan);
+  text-shadow:0 0 12px rgba(0,229,255,0.9);
+  animation:det-blink 0.5s ease-in-out infinite alternate;
+}
+@keyframes det-blink { from{opacity:1} to{opacity:0.5} }
+.det-line { flex:1; max-width:80px; height:1px; background:linear-gradient(90deg,transparent,var(--cyan)); box-shadow:0 0 6px rgba(0,229,255,0.5); }
+.det-line.r { background:linear-gradient(90deg,var(--cyan),transparent); }
+
+/* progress bar */
+#scan-bar-wrap { position:absolute; left:20px; right:20px; bottom:140px; opacity:0; transition:opacity 0.3s; }
+#scan-bar-wrap.on { opacity:1; }
+#scan-bar-label { font-size:8px; letter-spacing:2.5px; color:var(--cyan); opacity:0.7; margin-bottom:5px; display:flex; justify-content:space-between; }
+#scan-bar-track { height:2px; background:rgba(0,229,255,0.15); border-radius:2px; overflow:hidden; }
+#scan-bar-fill  { height:100%; width:0%; background:var(--cyan); box-shadow:0 0 8px var(--cyan); border-radius:2px; transition:width 0.1s linear; }
+
+/* frame corners */
+.fc { position:absolute; width:32px; height:32px; border-color:rgba(0,229,255,0.55); border-style:solid; }
+.fc-tl{top:12px;left:12px;border-width:2px 0 0 2px}
+.fc-tr{top:12px;right:12px;border-width:2px 2px 0 0}
+.fc-bl{bottom:12px;left:12px;border-width:0 0 2px 2px}
+.fc-br{bottom:12px;right:12px;border-width:0 2px 2px 0}
+
+/* topbar */
+#topbar { position:absolute; top:0; left:0; right:0; padding:10px 16px 8px; display:flex; align-items:center; justify-content:space-between; }
+#logo { font-size:11px; letter-spacing:3.5px; font-weight:700; color:var(--cyan); opacity:0.9; }
+#live { display:flex; align-items:center; gap:6px; font-size:9px; letter-spacing:2px; color:var(--cyan); opacity:0.65; }
+#livedot { width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 6px var(--green); animation:blink 1.6s ease-in-out infinite; }
+@keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.25} }
+
+/* counter */
+#counter { position:absolute; top:38px; right:16px; text-align:right; color:var(--cyan); opacity:0; font-size:8px; letter-spacing:1.5px; line-height:1.7; transition:opacity 0.4s; }
+#counter.show { opacity:0.55; }
+#cnum { font-size:22px; font-weight:700; letter-spacing:0; line-height:1; display:block; }
+
+/* alerts */
+#alerts { position:absolute; top:58px; left:14px; display:flex; flex-direction:column; gap:4px; }
+.alert { font-size:8px; letter-spacing:1.2px; color:rgba(255,50,50,0.9); background:rgba(0,0,0,0.65); border-left:2px solid var(--red); padding:3px 7px; animation:alertin 0.3s ease-out; }
+@keyframes alertin { from{opacity:0;transform:translateX(-6px)} to{opacity:1;transform:none} }
+
+/* ── SUBJECTS ── */
+.sbj { position:absolute; pointer-events:none; opacity:0; transition:opacity 0.4s; }
+.sbj.show { opacity:1; }
+
+.sframe {
+  position:absolute; inset:0; border:1.5px solid transparent; border-radius:4px;
+  transition:border-color 0.4s,box-shadow 0.4s;
+}
+.sbj.show .sframe { border-color:var(--sc); box-shadow:0 0 14px var(--sc),inset 0 0 22px rgba(0,229,255,0.05); }
+
+.tick { position:absolute; width:9px; height:9px; border-color:var(--sc); border-style:solid; }
+.tk-tl{top:-1px;left:-1px;border-width:2px 0 0 2px}
+.tk-tr{top:-1px;right:-1px;border-width:2px 2px 0 0}
+.tk-bl{bottom:-1px;left:-1px;border-width:0 0 2px 2px}
+.tk-br{bottom:-1px;right:-1px;border-width:0 2px 2px 0}
+
+/* тег — выравнивается JS'ом через data-align */
+.stag {
+  position:absolute;
+  /* вертикаль: выше рамки */
+  bottom: calc(100% + 7px);
+  width: 130px;
+  background:rgba(0,0,0,0.86);
+  border:1px solid var(--sc); border-radius:3px; padding:5px 8px 4px;
+  opacity:0;
+  transition:opacity 0.35s 0.2s, transform 0.35s 0.2s;
+  /* горизонталь и начальный сдвиг задаются инлайн-стилем в JS */
+}
+.sbj.show .stag { opacity:1; }
+
+/* коннектор тег→рамка */
+.stag::after {
+  content:''; position:absolute; bottom:-6px; width:1px; height:6px; background:var(--sc);
+}
+/* позиция коннектора зависит от выравнивания */
+.stag[data-align="left"]::after   { left:14px; }
+.stag[data-align="center"]::after { left:50%; transform:translateX(-50%); }
+.stag[data-align="right"]::after  { right:14px; }
+
+.ts { font-size:8px; letter-spacing:1.5px; font-weight:700; color:var(--sc); text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tv { font-size:12px; font-weight:700; color:#fff; margin:2px 0 3px; letter-spacing:0.3px; white-space:nowrap; }
+.trow { display:flex; align-items:center; gap:5px; }
+.trl  { font-size:7.5px; letter-spacing:1px; color:rgba(255,255,255,0.45); flex-shrink:0; }
+.tbar { flex:1; height:3px; background:rgba(255,255,255,0.1); border-radius:2px; overflow:hidden; }
+.tfill { height:100%; border-radius:2px; background:var(--sc); width:0%; transition:width 0.9s 0.3s ease-out; }
+.sbj.show .tfill { width:var(--rp); }
+.tpct { font-size:9px; font-weight:700; color:var(--sc); min-width:25px; text-align:right; flex-shrink:0; }
+.tid  { font-size:7px; letter-spacing:1px; color:rgba(255,255,255,0.25); margin-top:2px; }
+
+/* BUTTON */
+#btn-wrap {
+  position:fixed; bottom:0; left:0; right:0;
+  display:flex; flex-direction:column; align-items:center;
+  padding:14px 16px 34px; z-index:50; pointer-events:auto;
+}
+#scan-btn {
+  width:90px; height:90px; border-radius:50%;
+  border:2.5px solid var(--cyan); background:rgba(0,229,255,0.07);
+  color:var(--cyan); font-family:'Courier New',monospace;
+  font-size:10.5px; letter-spacing:2.5px; font-weight:700;
+  cursor:pointer; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px;
+  position:relative; outline:none; -webkit-appearance:none; touch-action:manipulation;
+  transition:background 0.15s,transform 0.1s,border-color 0.2s,color 0.2s;
+}
+#scan-btn::before {
+  content:''; position:absolute; inset:-8px; border-radius:50%;
+  border:1px solid rgba(0,229,255,0.22); animation:orbit 2.2s ease-in-out infinite;
+}
+@keyframes orbit { 0%,100%{transform:scale(1);opacity:0.6} 50%{transform:scale(1.1);opacity:0.15} }
+#scan-btn.active { border-color:var(--orange); color:var(--orange); animation:btnpulse 0.5s ease-in-out infinite alternate; }
+@keyframes btnpulse { from{background:rgba(255,109,0,0.06)} to{background:rgba(255,109,0,0.22)} }
+#scan-btn.done { border-color:var(--cyan); color:var(--cyan); animation:none; background:rgba(0,229,255,0.07); }
+#bicon  { font-size:22px; line-height:1; }
+#blabel { font-size:10px; letter-spacing:2.5px; }
+#bhint  { font-size:8.5px; letter-spacing:2px; color:var(--cyan); opacity:0.4; margin-top:7px; text-align:center; }
+</style>
+</head>
+<body>
+
+<div id="greenscreen"></div>
+
+<div id="ar-layer">
+  <div id="grid"></div>
+  <div id="scanline"></div>
+
+  <div id="detecting-wrap">
+    <div class="det-line"></div>
+    <div id="detecting-text">DETECTING</div>
+    <div class="det-line r"></div>
+  </div>
+
+  <div id="scan-bar-wrap">
+    <div id="scan-bar-label">
+      <span>SCANNING ENVIRONMENT</span>
+      <span id="scan-bar-pct">0%</span>
+    </div>
+    <div id="scan-bar-track"><div id="scan-bar-fill"></div></div>
+  </div>
+
+  <div class="fc fc-tl"></div><div class="fc fc-tr"></div>
+  <div class="fc fc-bl"></div><div class="fc fc-br"></div>
+
+  <div id="topbar">
+    <div id="logo">BIOSCAN<span style="opacity:.4;font-weight:400"> / AR</span></div>
+    <div id="live"><div id="livedot"></div>LIVE</div>
+  </div>
+
+  <div id="counter"><span>SUBJECTS</span><br><span id="cnum">00</span></div>
+  <div id="alerts"></div>
+  <div id="subjects"></div>
+</div>
+
+<div id="btn-wrap">
+  <button id="scan-btn">
+    <div id="bicon">⬡</div>
+    <div id="blabel">SCAN</div>
+  </button>
+  <div id="bhint">TAP TO ANALYZE ENVIRONMENT</div>
+</div>
+
+<script>
+const STATUSES = [
+  {label:'VIRUS RISK DETECTED',     color:'#ff1744'},
+  {label:'HIGH VIRAL LOAD',         color:'#ff1744'},
+  {label:'ACTIVE PATHOGEN SIG.',    color:'#ff2055'},
+  {label:'POTENTIAL EXPOSURE',      color:'#ff6d00'},
+  {label:'ELEVATED INFECTION RISK', color:'#ff8c00'},
+  {label:'IMMUNE RESP. DETECTED',   color:'#ffd600'},
+];
+const PATHOGENS = [
+  'Hantavirus','Coronavirus','Lyme Disease',
+  'Influenza A','RSV','Rhinovirus','Norovirus',
+];
+
+// ── ПОЗИЦИИ СУБЪЕКТОВ ──────────────────────────────────────────────
+// Люди расположены в 2 ряда по 3, чтобы теги над ними
+// никогда не перекрывали соседей.
+// Верхний ряд (y: 12%–62%) и нижний ряд (y: 38%–78%)
+// смещены по X так, чтобы между центрами было ≥15% ширины.
+//
+// tagAlign: 'left' | 'center' | 'right'
+//   left   → тег прижат к левому краю рамки
+//   center → тег по центру рамки
+//   right  → тег прижат к правому краю рамки
+// Это гарантирует, что тег не вылазит за экран и не налезает на соседа.
+
+const DEFS = [
+  // ряд 1 — три фигуры сверху, дальние/поменьше
+  { xl:0.02, yt:0.13, xr:0.18, yb:0.60, tagAlign:'left'   },
+  { xl:0.37, yt:0.10, xr:0.56, yb:0.62, tagAlign:'center' },
+  { xl:0.76, yt:0.13, xr:0.96, yb:0.60, tagAlign:'right'  },
+  // ряд 2 — три фигуры пониже, ближние/покрупнее
+  { xl:0.04, yt:0.40, xr:0.24, yb:0.84, tagAlign:'left'   },
+  { xl:0.38, yt:0.38, xr:0.62, yb:0.86, tagAlign:'center' },
+  { xl:0.76, yt:0.40, xr:0.96, yb:0.83, tagAlign:'right'  },
+];
+
+const TAG_W = 130; // ширина .stag в px (совпадает с CSS)
+
+function buildSubjects() {
+  const wrap = document.getElementById('subjects');
+  wrap.innerHTML = '';
+  const vw = window.innerWidth, vh = window.innerHeight;
+
+  DEFS.forEach((d, i) => {
+    const st  = STATUSES[Math.floor(Math.random() * STATUSES.length)];
+    const pat = PATHOGENS[i % PATHOGENS.length]; // уникальный патоген для каждого
+    const rsk = 35 + Math.floor(Math.random() * 60);
+    const id  = 'SBJ-' + (1000 + i * 179).toString().slice(1);
+
+    const left  = d.xl * vw;
+    const top   = d.yt * vh;
+    const width = (d.xr - d.xl) * vw;
+    const height= (d.yb - d.yt) * vh;
+
+    // Считаем горизонтальное смещение тега
+    // чтобы он не вылезал за края экрана
+    let tagStyle = '';
+    if (d.tagAlign === 'left') {
+      // левый край тега совпадает с левым краем рамки
+      tagStyle = `left:0; right:auto;`;
+    } else if (d.tagAlign === 'right') {
+      // правый край тега совпадает с правым краем рамки
+      tagStyle = `right:0; left:auto;`;
+    } else {
+      // центр тега = центр рамки, но зажимаем у краёв экрана
+      const tagLeft = (left + width / 2) - TAG_W / 2;
+      const clampedLeft = Math.max(4, Math.min(vw - TAG_W - 4, tagLeft)) - left;
+      tagStyle = `left:${clampedLeft}px; right:auto;`;
+    }
+
+    const el = document.createElement('div');
+    el.className = 'sbj';
+    el.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px;--sc:${st.color};--rp:${rsk}%;`;
+
+    el.innerHTML = `
+      <div class="sframe">
+        <div class="tick tk-tl"></div><div class="tick tk-tr"></div>
+        <div class="tick tk-bl"></div><div class="tick tk-br"></div>
+      </div>
+      <div class="stag" data-align="${d.tagAlign}" style="${tagStyle}">
+        <div class="ts">${st.label}</div>
+        <div class="tv">${pat}</div>
+        <div class="trow">
+          <div class="trl">RISK</div>
+          <div class="tbar"><div class="tfill"></div></div>
+          <div class="tpct">${rsk}%</div>
+        </div>
+        <div class="tid">${id}</div>
+      </div>`;
+
+    wrap.appendChild(el);
+  });
+}
+
+// ── ТАЙМЛАЙН СКАНА ─────────────────────────────────────────────────
+const SCAN_DURATION = 3000;
+let busy = false;
+
+function doScan() {
+  if (busy) return;
+  busy = true;
+
+  buildSubjects();
+
+  const btn    = document.getElementById('scan-btn');
+  const sl     = document.getElementById('scanline');
+  const dw     = document.getElementById('detecting-wrap');
+  const sbw    = document.getElementById('scan-bar-wrap');
+  const sbf    = document.getElementById('scan-bar-fill');
+  const sbpct  = document.getElementById('scan-bar-pct');
+
+  btn.classList.add('active');
+  document.getElementById('blabel').textContent = '...';
+  document.getElementById('alerts').innerHTML = '';
+  document.getElementById('cnum').textContent = '00';
+  document.getElementById('counter').classList.remove('show');
+
+  document.getElementById('grid').classList.add('on');
+
+  sl.classList.remove('run'); void sl.offsetWidth; sl.classList.add('run');
+  dw.classList.remove('run'); void dw.offsetWidth; dw.classList.add('run');
+
+  sbw.classList.add('on');
+  sbf.style.width = '0%';
+  sbpct.textContent = '0%';
+
+  let pv = 0;
+  const step = 100 / (SCAN_DURATION / 50);
+  const pi = setInterval(() => {
+    pv = Math.min(100, pv + step + Math.random() * step * 0.3);
+    const r = Math.round(pv);
+    sbf.style.width = r + '%';
+    sbpct.textContent = r + '%';
+    if (pv >= 100) clearInterval(pi);
+  }, 50);
+
+  // После 3 сек — убрать линию, показать субъекты
+  setTimeout(() => {
+    sl.classList.remove('run');
+    dw.classList.remove('run');
+    sbw.classList.remove('on');
+    document.getElementById('grid').classList.remove('on');
+
+    btn.classList.remove('active');
+    btn.classList.add('done');
+    document.getElementById('blabel').textContent = 'SCAN';
+    document.getElementById('counter').classList.add('show');
+
+    const subs = Array.from(document.querySelectorAll('.sbj'));
+    subs.forEach((s, i) => {
+      setTimeout(() => {
+        s.classList.add('show');
+        document.getElementById('cnum').textContent = String(i + 1).padStart(2, '0');
+        const r = parseInt(s.style.getPropertyValue('--rp'));
+        if (r > 68) {
+          const box = document.getElementById('alerts');
+          const a = document.createElement('div');
+          a.className = 'alert';
+          a.textContent = '! ' + s.querySelector('.tv').textContent.toUpperCase();
+          box.appendChild(a);
+          if (box.children.length > 4) box.removeChild(box.firstChild);
+        }
+      }, i * 260);
+    });
+
+    setTimeout(() => {
+      btn.classList.remove('done');
+      busy = false;
+    }, subs.length * 260 + 600);
+
+  }, SCAN_DURATION);
+}
+
+// ── КНОПКА ─────────────────────────────────────────────────────────
+const btn = document.getElementById('scan-btn');
+btn.addEventListener('touchstart', e => {
+  e.preventDefault();
+  btn.style.transform = 'scale(0.90)';
+  btn.style.background = 'rgba(0,229,255,0.22)';
+}, {passive:false});
+btn.addEventListener('touchend', e => {
+  e.preventDefault();
+  btn.style.transform = '';
+  btn.style.background = '';
+  doScan();
+}, {passive:false});
+btn.addEventListener('touchcancel', () => { btn.style.transform=''; btn.style.background=''; });
+btn.addEventListener('click', doScan);
+
+buildSubjects();
+window.addEventListener('resize', buildSubjects);
+
+setInterval(() => {
+  document.getElementById('counter').style.opacity =
+    Math.random() > 0.97 ? '0.15' : '0.55';
+}, 200);
+</script>
+</body>
+</html>
